@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="el">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CrossPath: Πραγματικές Συναντήσεις</title>
+    <!-- Tailwind CSS from CDN for styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f3f4f6;
+        }
+        .text-gradient {
+            background-image: linear-gradient(to right, var(--tw-gradient-from), var(--tw-gradient-to));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+        .vibrant .text-gradient { --tw-gradient-from: #ef4444; --tw-gradient-to: #f97316; }
+        .vibrant .btn-primary { background-color: #ef4444; }
+        .vibrant .btn-secondary { background-color: #9ca3af; }
+        .vibrant .btn-accent { background-color: #4f46e5; }
+        .vibrant .input-focus:focus { border-color: #ef4444; box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.4); }
+
+        .sophisticated .text-gradient { --tw-gradient-from: #2563eb; --tw-gradient-to: #7c3aed; }
+        .sophisticated .btn-primary { background-color: #2563eb; }
+        .sophisticated .btn-secondary { background-color: #9ca3af; }
+        .sophisticated .btn-accent { background-color: #2563eb; }
+        .sophisticated .input-focus:focus { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.4); }
+
+        .hidden { display: none; }
+    </style>
+</head>
+<body class="p-4 sm:p-8 md:p-12 lg:p-16 flex items-center justify-center min-h-screen">
+    
+    <!-- React app will be mounted here -->
+    <div id="root"></div>
+
+    <!-- React and ReactDOM from CDN -->
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <!-- Babel from CDN -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <!-- Firebase from CDN -->
+    <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-firestore-compat.js"></script>
+    
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+        const firebase = window.firebase;
+        
+        // This is a placeholder Firebase configuration.
+        // In a real app, you would replace this with your actual Firebase config.
+        const firebaseConfig = {
+          apiKey: "__API_KEY__",
+          authDomain: "__AUTH_DOMAIN__",
+          projectId: "__PROJECT_ID__",
+          storageBucket: "__STORAGE_BUCKET__",
+          messagingSenderId: "__MESSAGING_SENDER_ID__",
+          appId: "__APP_ID__",
+        };
+        
+        // Initialize Firebase. This part is a crucial fix from the previous code.
+        const app = firebase.initializeApp(firebaseConfig);
+        const auth = firebase.auth();
+        const firestore = firebase.firestore();
+
+        function getDistance(lat1, lon1, lat2, lon2) {
+            const R = 6371e3;
+            const φ1 = (lat1 * Math.PI) / 180;
+            const φ2 = (lat2 * Math.PI) / 180;
+            const Δφ = ((lat2 - lat1) * Math.PI) / 180;
+            const Δλ = ((lon2 - lon1) * Math.PI) / 180;
+            const a = Math.sin(Δφ / 2) * Math.sin(Δφ / 2) +
+                Math.cos(φ1) * Math.cos(φ2) *
+                Math.sin(Δλ / 2) * Math.sin(Δλ / 2);
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+            const d = R * c;
+            return d;
+        }
+
+        const App = () => {
+          const [db, setDb] = useState(null);
+          const [userId, setUserId] = useState(null);
+          const [isAuthReady, setIsAuthReady] = useState(false);
+          const [profile, setProfile] = useState({
+            name: '',
+            age: '',
+            purpose: '',
+            interests: '',
+            preferredAge: '',
+            preferredInterests: '',
+            instantNotification: false,
+            minDuration: 2, // Ελάχιστη διάρκεια συνάντησης σε λεπτά
+            shortEncounterMode: false, // NEW: short encounters toggle
+            rejectedUsers: [],
+            theme: 'vibrant',
+            notificationTime: '21:00',
+            isStealthMode: false,
+          });
+          const [location, setLocation] = useState({ lat: '', lng: '' });
+          const [matches, setMatches] = useState([]);
+          const [loading, setLoading] = useState(false);
+          const [currentView, setCurrentView] = useState('profile');
+          const [chatMessages, setChatMessages] = useState([]);
+          const [chatInput, setChatInput] = useState('');
+          const [currentMatch, setCurrentMatch] = useState(null);
+          const [sharedInterests, setSharedInterests] = useState([]);
+          const [chatRemainingTime, setChatRemainingTime] = useState(null);
+          const fileInputRef = useRef();
+          const [blurredPhotoUrl, setBlurredPhotoUrl] = useState(null);
+          const [originalPhotoData, setOriginalPhotoData] = useState(null);
+          const [messageBoxVisible, setMessageBoxVisible] = useState(false);
+          const [messageBoxText, setMessageBoxText] = useState('');
+
+          useEffect(() => {
+            setDb(firestore);
+            const unsubscribe = auth.onAuthStateChanged(async (user) => {
+              if (user) {
+                setUserId(user.uid);
+              } else {
+                try {
+                  await auth.signInAnonymously();
+                } catch (error) {
+                  console.error("Error signing in anonymously: ", error);
+                }
+              }
+              setIsAuthReady(true);
+            });
+            return () => unsubscribe();
+          }, []);
+
+          useEffect(() => {
+            if (db && userId) {
+              const userDocRef = db.collection('artifacts').doc('default-app-id').collection('users').doc(userId).collection('profiles').doc('myProfile');
+              const unsubscribe = userDocRef.onSnapshot(docSnap => {
+                if (docSnap.exists) {
+                  setProfile(docSnap.data());
+                }
+              });
+              return () => unsubscribe();
+            }
+          }, [db, userId]);
+
+          const showMessage = (text) => {
+            setMessageBoxText(text);
+            setMessageBoxVisible(true);
+          };
+
+          const handleSaveProfile = async (e) => {
+            e.preventDefault();
+            if (!db || !userId) {
+              showMessage("Η σύνδεση δεν είναι έτοιμη. Παρακαλώ περιμένετε.");
+              return;
+            }
+            setLoading(true);
+            try {
+              const userDocRef = db.collection('artifacts').doc('default-app-id').collection('users').doc(userId).collection('profiles').doc('myProfile');
+              await userDocRef.set(profile, { merge: true });
+              showMessage("Το προφίλ αποθηκεύτηκε επιτυχώς!");
+            } catch (error) {
+              console.error("Error saving profile: ", error);
+              showMessage("Παρουσιάστηκε σφάλμα κατά την αποθήκευση του προφίλ.");
+            } finally {
+              setLoading(false);
+            }
+          };
+
+          const handleInputChange = (e) => {
+            const { name, value, type, checked } = e.target;
+            setProfile(prevProfile => ({
+              ...prevProfile,
+              [name]: type === 'checkbox' ? checked : value
+            }));
+          };
+          
+          const handleLocationChange = (e) => {
+            const { name, value } = e.target;
+            setLocation(prevLocation => ({
+              ...prevLocation,
+              [name]: value
+            }));
+          };
+
+          const handleRecordLocation = async () => {
+            if (!db || !userId || !location.lat || !location.lng) {
+              showMessage("Παρακαλώ εισάγετε έγκυρες συντεταγμένες.");
+              return;
+            }
+            
+            if (profile.isStealthMode) {
+              showMessage("Η λειτουργία καταγραφής θέσης είναι απενεργοποιημένη.");
+              return;
+            }
+
+            setLoading(true);
+            try {
+              const timestamp = new Date().toISOString();
+              const locationDocRef = db.collection('artifacts').doc('default-app-id').collection('users').doc(userId).collection('locations').doc(timestamp);
+              const locationData = {
+                lat: parseFloat(location.lat),
+                lng: parseFloat(location.lng),
+                timestamp: timestamp
+              };
+              await locationDocRef.set(locationData);
+              showMessage("Η θέση σας καταγράφηκε επιτυχώς!");
+            } catch (error) {
+              console.error("Error recording location: ", error);
+              showMessage("Παρουσιάστηκε σφάλμα κατά την καταγραφή της θέσης.");
+            } finally {
+              setLoading(false);
+            }
+          };
+
+          const renderView = () => {
+            if (currentView === 'profile') {
+              return (
+                <form onSubmit={handleSaveProfile} className={`space-y-6 ${profile.theme}`}>
+                  {/* Profile Section */}
+                  <div className="bg-gray-50 p-4 sm:p-6 rounded-xl border border-gray-200">
+                    <h2 className="text-lg font-semibold text-gray-800 mb-4">Το Προφίλ μου</h2>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div>
+                        <label htmlFor="name" className="block text-sm font-medium text-gray-700">Όνομα</label>
+                        <input type="text" id="name" name="name" value={profile.name} onChange={handleInputChange} className={`mt-1 block w-full rounded-md border-gray-300 shadow-sm transition duration-150 ease-in-out ${profile.theme === 'vibrant' ? 'input-focus-vibrant' : 'input-focus-sophisticated'}`} />
+                      </div>
+                      <div>
+                        <label htmlFor="age" className="block text-sm font-medium text-gray-700">Ηλικία</label>
+                        <input type="number" id="age" name="age" min="18" max="99" value={profile.age} onChange={handleInputChange} className={`mt-1 block w-full rounded-md border-gray-300 shadow-sm transition duration-150 ease-in-out ${profile.theme === 'vibrant' ? 'input-focus-vibrant' : 'input-focus-sophisticated'}`} />
+                      </div>
+                      <div className="col-span-1 md:col-span-2">
+                        <label htmlFor="purpose" className="block text-sm font-medium text-gray-700">Σκοπός της γνωριμίας</label>
+                        <select id="purpose" name="purpose" value={profile.purpose} onChange={handleInputChange} className={`mt-1 block w-full rounded-md border-gray-300 shadow-sm transition duration-150 ease-in-out ${profile.theme === 'vibrant' ? 'input-focus-vibrant' : 'input-focus-sophisticated'}`}>
+                          <option value="">Επιλέξτε...</option>
+                          <option value="long-term">Μακροχρόνια σχέση</option>
+                          <option value="short-term">Σύντομη σχέση / γνωριμία</option>
+                          <option value="friendship">Φιλία</option>
+                          <option value="casual">Ευκαιριακή γνωριμία</option>
+                        </select>
+                      </div>
+                      <div class="col-span-1 md:col-span-2">
+                        <label for="theme" class="block text-sm font-medium text-gray-700">Επιλογή Θέματος</label>
+                        <select id="theme" name="theme" value={profile.theme} onChange={handleInputChange} class={`mt-1 block w-full rounded-md border-gray-300 shadow-sm transition duration-150 ease-in-out ${profile.theme === 'vibrant' ? 'input-focus-vibrant' : 'input-focus-sophisticated'}`}>
+                          <option value="vibrant">Έντονο</option>
+                          <option value="sophisticated">Διακριτικό</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div class="mt-4">
+                      <label for="interests" class="block text-sm font-medium text-gray-700">Ενδιαφέροντα</label>
+                      <textarea id="interests" name="interests" rows="3" value={profile.interests} onChange={handleInputChange} class={`mt-1 block w-full rounded-md border-gray-300 shadow-sm transition duration-150 ease-in-out ${profile.theme === 'vibrant' ? 'input-focus-vibrant' : 'input-focus-sophisticated'}`}></textarea>
+                    </div>
+                    {/* NEW: Stealth Mode toggle */}
+                    <div class="mt-4 flex items-start">
+                      <input type="checkbox" id="isStealthMode" name="isStealthMode" checked={profile.isStealthMode} onChange={handleInputChange} class={`h-4 w-4 rounded border-gray-300 transition duration-150 ease-in-out ${profile.theme === 'vibrant' ? 'input-focus-vibrant' : 'input-focus-sophisticated'}`} />
+                      <label for="isStealthMode" class="ml-2 block text-sm font-medium text-gray-700 select-none">Λειτουργία Stealth Mode (Δεν καταγράφεται η τοποθεσία σας)</label>
+                    </div>
+                  </div>
+                  {/* Preferences Section */}
+                  <div class="bg-gray-50 p-4 sm:p-6 rounded-xl border border-gray-200">
+                    <h2 class="text-lg font-semibold text-gray-800 mb-4">Τα Κριτήρια μου</h2>
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div>
+                        <label for="preferredAge" class="block text-sm font-medium text-gray-700">Επιθυμητή Ηλικία</label>
+                        <input type="text" id="preferredAge" name="preferredAge" placeholder="π.χ. 25-35" value={profile.preferredAge} onChange={handleInputChange} class={`mt-1 block w-full rounded-md border-gray-300 shadow-sm transition duration-150 ease-in-out ${profile.theme === 'vibrant' ? 'input-focus-vibrant' : 'input-focus-sophisticated'}`} />
+                      </div>
+                      <div>
+                        <label for="preferredInterests" class="block text-sm font-medium text-gray-700">Κοινά Ενδιαφέροντα</label>
+                        <input type="text" id="preferredInterests" name="preferredInterests" placeholder="π.χ. πεζοπορία, σινεμά" value={profile.preferredInterests} onChange={handleInputChange} class={`mt-1 block w-full rounded-md border-gray-300 shadow-sm transition duration-150 ease-in-out ${profile.theme === 'vibrant' ? 'input-focus-vibrant' : 'input-focus-sophisticated'}`} />
+                      </div>
+                      <div class="col-span-1 md:col-span-2">
+                        <div class="mt-4 flex items-start">
+                            <input type="checkbox" id="shortEncounterMode" name="shortEncounterMode" checked={profile.shortEncounterMode} onChange={handleInputChange} class={`h-4 w-4 rounded border-gray-300 transition duration-150 ease-in-out ${profile.theme === 'vibrant' ? 'input-focus-vibrant' : 'input-focus-sophisticated'}`} />
+                            <label for="shortEncounterMode" class="ml-2 block text-sm font-medium text-gray-700 select-none">Ενεργοποίηση εντοπισμού σύντομων συναντήσεων</label>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="mt-4 flex items-start">
+                      <input type="checkbox" id="instantNotification" name="instantNotification" checked={profile.instantNotification} onChange={handleInputChange} class={`h-4 w-4 rounded border-gray-300 transition duration-150 ease-in-out ${profile.theme === 'vibrant' ? 'input-focus-vibrant' : 'input-focus-sophisticated'}`} />
+                      <label for="instantNotification" class="ml-2 block text-sm font-medium text-gray-700 select-none">Ειδοποίηση άμεσα, αν και οι δύο το έχουμε επιλέξει.</label>
+                    </div>
+                    <div class="mt-4">
+                        <label for="notificationTime" class="block text-sm font-medium text-gray-700">Ώρα Ειδοποίησης</label>
+                        <select id="notificationTime" name="notificationTime" value={profile.notificationTime} onChange={handleInputChange} class={`mt-1 block w-full rounded-md border-gray-300 shadow-sm transition duration-150 ease-in-out ${profile.theme === 'vibrant' ? 'input-focus-vibrant' : 'input-focus-sophisticated'}`}>
+                            <option value="20:00">20:00 μ.μ.</option>
+                            <option value="21:00">21:00 μ.μ.</option>
+                            <option value="22:00">22:00 μ.μ.</option>
+                            <option value="09:00">09:00 π.μ.</option>
+                        </select>
+                    </div>
+                  </div>
+                  {/* Save Button */}
+                  <div class="flex justify-center">
+                    <button type="submit" disabled={loading} class={`w-full md:w-auto px-6 py-3 text-white font-semibold rounded-full shadow-lg transition duration-200 ease-in-out transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed ${profile.theme === 'vibrant' ? 'btn-primary-vibrant' : 'btn-primary-sophisticated'}`}>
+                      {loading ? 'Αποθήκευση...' : 'Ενεργοποίηση Εφαρμογής'}
+                    </button>
+                  </div>
+                  {/* Data Privacy Disclaimer */}
+                  <div class="mt-10 pt-6 border-t border-gray-200">
+                    <div class="bg-blue-50 p-4 rounded-xl border border-blue-200 text-left">
+                        <p class="text-sm font-semibold text-blue-800">Σημείωση για την προστασία των προσωπικών δεδομένων:</p>
+                        <p class="mt-2 text-xs text-blue-700">
+                            Αυτή η εφαρμογή έχει σχεδιαστεί με γνώμονα τη διακριτικότητα. Τα ευαίσθητα δεδομένα σας, όπως οι φωτογραφίες,
+                            δεν αποθηκεύονται μόνιμα στους servers μας. Η επεξεργασία τους γίνεται προσωρινά για τη λειτουργία της εφαρμογής,
+                            και δίνεται πάντα στον χρήστη ο πλήρης έλεγχος.
+                        </p>
+                    </div>
+                  </div>
+                  {/* Location Recording Simulation */}
+                  <div class="mt-10 pt-6 border-t border-gray-200">
+                    <h2 class="text-xl font-bold text-gray-900 text-center mb-4">Προσομοίωση Καταγραφής Θέσης</h2>
+                    <p class="mt-2 text-sm text-gray-500 text-center mb-6">Σε μια πραγματική εφαρμογή, αυτή η διαδικασία θα γινόταν αυτόματα.</p>
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div>
+                        <label for="lat" class="block text-sm font-medium text-gray-700">Γεωγραφικό Πλάτος</label>
+                        <input type="number" id="lat" name="lat" value={location.lat} onChange={handleLocationChange} class={`mt-1 block w-full rounded-md border-gray-300 shadow-sm transition duration-150 ease-in-out ${profile.theme === 'vibrant' ? 'input-focus-vibrant' : 'input-focus-sophisticated'}`} />
+                      </div>
+                      <div>
+                        <label for="lng" class="block text-sm font-medium text-gray-700">Γεωγραφικό Μήκος</label>
+                        <input type="number" id="lng" name="lng" value={location.lng} onChange={handleLocationChange} class={`mt-1 block w-full rounded-md border-gray-300 shadow-sm transition duration-150 ease-in-out ${profile.theme === 'vibrant' ? 'input-focus-vibrant' : 'input-focus-sophisticated'}`} />
+                      </div>
+                    </div>
+                    <div class="flex justify-center mt-6">
+                      <button onClick={handleRecordLocation} disabled={loading} class={`w-full md:w-auto px-6 py-3 text-white font-semibold rounded-full shadow-lg transition duration-200 ease-in-out transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed ${profile.theme === 'vibrant' ? 'btn-accent-vibrant' : 'btn-accent-sophisticated'}`}>
+                        {loading ? 'Καταγραφή...' : 'Καταγραφή Θέσης'}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              );
+            } else if (currentView === 'communication') {
+              return (
+                <div class="text-center">
+                    <h2 class="text-2xl font-bold text-gray-900 mb-4">Νέα Συνάντηση!</h2>
+                    <p class="text-gray-600 mb-6">Είχατε μια συνάντηση με ένα άτομο που ταιριάζει με τα κριτήριά σας!</p>
+                    <div class="bg-gray-50 p-6 rounded-xl border border-gray-200 mb-6">
+                        <p class="text-md font-semibold text-gray-800">Πληροφορίες Συνάντησης</p>
+                        <p class="text-sm text-gray-500 mt-2">
+                            Τόπος: <span id="match-location">Κοντά σε ένα καφέ</span><br/>
+                            Ώρα: <span id="match-time">14:30 μ.μ.</span>
+                        </p>
+                        {currentMatch && currentMatch.commonInterests && currentMatch.commonInterests.length > 0 && (
+                          <div class="mt-4">
+                            <p class="text-sm font-semibold text-gray-800">Κοινά Ενδιαφέροντα:</p>
+                            <p class="text-xs text-gray-500">{currentMatch.commonInterests.join(', ')}</p>
+                          </div>
+                        )}
+                    </div>
+                    {matches.length > 0 && (
+                        <div class="space-y-4">
+                            {matches.map((match, index) => (
+                                <div key={index} class="bg-green-100 p-4 rounded-xl border border-green-300 flex justify-between items-center">
+                                    <div>
+                                        <p class="text-sm font-medium text-green-800">Συνάντηση με χρήστη: <span class="font-mono text-xs">{match.userId}</span></p>
+                                        <p class="text-xs text-green-700">Απόσταση: {match.distance} m</p>
+                                    </div>
+                                    <div class="flex space-x-2">
+                                        <button 
+                                            onClick={() => { 
+                                              setCurrentMatch(match); 
+                                              const currentUserInterests = profile.interests.split(',').map(item => item.trim().toLowerCase());
+                                              const otherUserProfileDoc = db.collection('artifacts').doc('default-app-id').collection('users').doc(match.userId).collection('profiles').doc('myProfile').get();
+                                              otherUserProfileDoc.then(docSnap => {
+                                                const otherUserProfile = docSnap.data();
+                                                const otherUserInterests = (otherUserProfile?.interests || '').split(',').map(item => item.trim().toLowerCase());
+                                                const commonInterests = currentUserInterests.filter(value => otherUserInterests.includes(value));
+                                                setSharedInterests(commonInterests);
+                                              });
+                                              setCurrentView('chat'); 
+                                            }} 
+                                            class={`px-4 py-2 text-white font-semibold rounded-full transition-colors duration-200 text-sm ${profile.theme === 'vibrant' ? 'btn-primary-vibrant' : 'btn-primary-sophisticated'}`}
+                                        >
+                                            Άνοιγμα Chat
+                                        </button>
+                                        <button 
+                                            onClick={() => handleRejectMatch(match.userId)} 
+                                            class={`px-4 py-2 text-white font-semibold rounded-full transition-colors duration-200 text-sm ${profile.theme === 'vibrant' ? 'btn-secondary-vibrant' : 'btn-secondary-sophisticated'}`}
+                                        >
+                                            Απόρριψη
+                                        </button>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                    <div class="mt-4">
+                        <button onClick={() => setCurrentView('profile')} class="text-sm text-gray-500 hover:underline">Επιστροφή στο προφίλ</button>
+                    </div>
+                </div>
+              );
+            } else if (currentView === 'chat') {
+              return (
+                <div class="flex flex-col h-[70vh] bg-white rounded-xl shadow-lg border border-gray-200">
+                  <div class="p-4 border-b border-gray-200 flex items-center justify-between">
+                    <button onClick={() => setCurrentView('communication')} class="text-gray-500 hover:text-gray-700 transition-colors duration-200">
+                      <svg class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" /></svg>
+                    </button>
+                    <h2 class="text-lg font-semibold text-gray-800">Συνομιλία</h2>
+                    <div class="w-6"></div>
+                  </div>
+                  
+                  <div class="flex-1 p-4 overflow-y-auto space-y-4">
+                    {chatMessages.map(msg => (
+                      <div key={msg.id} class={`flex ${msg.senderId === userId ? 'justify-end' : 'justify-start'}`}>
+                        <div class={`rounded-xl p-3 max-w-xs shadow-md ${msg.senderId === userId ? 'btn-primary' : 'bg-gray-200 text-gray-800'}`}>
+                          {msg.type === 'photo' ? (
+                            msg.isUnlocked ? (
+                              <img src={msg.originalData} alt="Unblurred" class="rounded-md w-full" />
+                            ) : (
+                              <div class="flex flex-col items-center">
+                                <img src={msg.data} alt="Blurred" class="rounded-md w-full mb-2" />
+                                {msg.senderId !== userId && (
+                                    <button 
+                                        onClick={() => handleUnlockPhoto(msg.id)} 
+                                        class={`mt-2 px-4 py-2 text-white font-semibold rounded-full text-sm btn-primary`}>
+                                        Ξεκλείδωσε Φωτογραφία
+                                    </button>
+                                )}
+                              </div>
+                            )
+                          ) : (
+                            <p class="text-sm">{msg.text}</p>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  
+                  <div class="p-4 border-t border-gray-200 flex items-center">
+                    <input
+                      type="text"
+                      id="chat-input"
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          handleSendMessage(currentMatch.chatId, chatInput);
+                        }
+                      }}
+                      placeholder="Πληκτρολόγησε ένα μήνυμα..."
+                      class={`flex-1 rounded-full border-gray-300 shadow-sm transition duration-150 ease-in-out input-focus`}
+                    />
+                    <button onClick={() => handleSendMessage(currentMatch.chatId, chatInput)} class={`ml-3 p-3 text-white rounded-full shadow-lg transition duration-200 ease-in-out transform hover:scale-105 btn-primary`}>
+                      <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M12 5l7 7-7 7" /></svg>
+                    </button>
+                  </div>
+                </div>
+              );
+            }
+          };
+          
+          if (!isAuthReady) {
+            return (
+              <div class="flex items-center justify-center min-h-screen bg-gray-100">
+                <p class="text-gray-600">Φόρτωση...</p>
+              </div>
+            );
+          }
+
+          return (
+            <div className={`p-4 sm:p-8 md:p-12 lg:p-16 flex items-center justify-center min-h-screen bg-gray-100 ${profile.theme}`}>
+                <div class="bg-white shadow-xl rounded-2xl p-6 sm:p-8 w-full max-w-2xl">
+                    <div class="text-center mb-8">
+                        <h1 class="text-3xl sm:text-4xl font-bold text-gray-900">
+                            <span class="text-gradient">CrossPath:</span> Πραγματικές Συναντήσεις
+                        </h1>
+                        <p class="mt-2 text-sm text-gray-500">
+                            {currentView === 'profile' ? 'Συμπληρώστε το προφίλ σας και αφήστε το CrossPath να κάνει τα υπόλοιπα.' : 'Ετοιμαστείτε για συνομιλία!'}
+                        </p>
+                        <div class="mt-4 p-2 bg-yellow-100 border border-yellow-200 rounded-md">
+                            <p class="text-sm text-yellow-800 font-semibold">
+                                Ο κωδικός σας (User ID): <span class="font-mono text-xs">{userId}</span>
+                            </p>
+                        </div>
+                    </div>
+                    {renderView()}
+                    {messageBoxVisible && (
+                        <div class="fixed inset-0 bg-gray-600 bg-opacity-50 flex items-center justify-center">
+                            <div class="bg-white p-6 rounded-lg shadow-xl text-center">
+                                <p class="text-lg font-medium text-gray-800">{messageBoxText}</p>
+                                <button onClick={() => setMessageBoxVisible(false)} class={`mt-4 px-4 py-2 text-white rounded-md ${profile.theme === 'vibrant' ? 'btn-primary-vibrant' : 'btn-primary-sophisticated'}`}>
+                                    Κλείσιμο
+                                </button>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            </div>
+          );
+        };
+
+        const domNode = document.getElementById('root');
+        const root = ReactDOM.createRoot(domNod
